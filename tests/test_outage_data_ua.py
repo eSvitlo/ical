@@ -1,7 +1,11 @@
 import json
+from datetime import UTC, datetime, time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
-from app.providers.outage_data_ua import OutageDataUa
+import pytest
+
+from app.providers.outage_data_ua import DTEK_REGIONS, OutageDataUa
 
 FIXTURE = Path(__file__).with_name("fixtures") / "kyiv.json"
 
@@ -79,6 +83,12 @@ def test_missing_empty_and_invalid_fact_data():
 
 def test_fallback_stale_and_failed_status():
     provider = OutageDataUa()
+    fresh_fallback = {
+        "meta": {"fallback": True},
+        "lastUpdateStatus": {"ok": True},
+        "lastUpdated": datetime.now(UTC).isoformat(),
+    }
+    assert provider._is_reliable(fresh_fallback)
     assert not provider._is_reliable({"meta": {"fallback": True}})
     assert not provider._is_reliable({"lastUpdateStatus": {"ok": False}})
     assert not provider._is_reliable({"lastUpdated": "2020-01-01T00:00:00Z"})
@@ -103,6 +113,176 @@ def test_region_mapping_only_existing_regions():
         "odesa": "Одеса",
     }
     assert "lviv" not in provider.REGION_MAP
+    assert DTEK_REGIONS == (
+        ("Київ", "ПрАТ «ДТЕК Київські електромережі»", "kem", "kyiv"),
+        (
+            "Київщина",
+            "ПрАТ «ДТЕК Київські регіональні електромережі»",
+            "krem",
+            "kyiv-region",
+        ),
+        ("Дніпро", "АТ «ДТЕК Дніпровські електромережі»", "dnem", "dnipro"),
+        ("Одеса", "АТ «ДТЕК Одеські електромережі»", "oem", "odesa"),
+    )
+
+
+def test_dtek_network_config_methods():
+    provider = OutageDataUa()
+    assert {
+        network: provider.region_for_dtek_network(network)
+        for network in ("kem", "krem", "dnem", "oem")
+    } == {
+        "kem": "kyiv",
+        "krem": "kyiv-region",
+        "dnem": "dnipro",
+        "oem": "odesa",
+    }
+    with pytest.raises(KeyError):
+        provider.region_for_dtek_network("unsupported")
+
+
+def test_dtek_networks_builds_ui_links_and_keeps_empty_regions(monkeypatch):
+    import asyncio
+
+    from app.main import app
+
+    provider = OutageDataUa()
+
+    async def fake_networks():
+        return {
+            "Київ": {
+                "upstream display label": {
+                    "10.1": "/outage-data-ua/kyiv/10.1.ics",
+                    "2.1": "/outage-data-ua/kyiv/2.1.ics",
+                    "1.1": "/outage-data-ua/kyiv/1.1.ics",
+                }
+            }
+        }
+
+    monkeypatch.setattr(provider, "networks", fake_networks)
+
+    async def check():
+        async with app.test_request_context("/"):
+            result = await provider.dtek_networks()
+        assert result["Київ"] == {
+            "ПрАТ «ДТЕК Київські електромережі»": {
+                "1.1": "/dtek/kem/1.1.ics",
+                "2.1": "/dtek/kem/2.1.ics",
+                "10.1": "/dtek/kem/10.1.ics",
+            }
+        }
+        assert result["Київщина"] == {
+            "ПрАТ «ДТЕК Київські регіональні електромережі»": {}
+        }
+        assert result["Дніпро"] == {"АТ «ДТЕК Дніпровські електромережі»": {}}
+        assert result["Одеса"] == {"АТ «ДТЕК Одеські електромережі»": {}}
+
+    asyncio.run(check())
+
+
+def test_dtek_networks_discovers_real_upstream_groups(monkeypatch):
+    import asyncio
+
+    from app.main import app
+
+    provider = OutageDataUa()
+    calls = []
+    upstream_group_ids = ("GPV1.1", "GPV2.1", "GPV10.1")
+
+    async def fake_get(region):
+        calls.append(region)
+        return {
+            "regionId": region,
+            "lastUpdated": "2026-12-31T00:00:00Z",
+            "fact": {
+                "data": {
+                    "1798668000": {group: {"1": "yes"} for group in upstream_group_ids}
+                }
+            },
+            "preset": {
+                "sch_names": {
+                    group: f"Черга {group.removeprefix('GPV')}"
+                    for group in upstream_group_ids
+                }
+            },
+            "meta": {
+                "fallback": True,
+                "emergency": False,
+                "bulletin": "cleared",
+            },
+            "lastUpdateStatus": {"ok": True},
+        }
+
+    monkeypatch.setattr(provider, "_get", fake_get)
+
+    async def check():
+        async with app.test_request_context("/"):
+            network_data = await provider.networks()
+            dtek_data = await provider.dtek_networks()
+
+        expected_groups = ("1.1", "2.1", "10.1")
+        expected_mappings = (
+            (
+                "Київ",
+                "ПрАТ «ДТЕК Київські електромережі»",
+                "kem",
+                "kyiv",
+            ),
+            (
+                "Київщина",
+                "ПрАТ «ДТЕК Київські регіональні електромережі»",
+                "krem",
+                "kyiv-region",
+            ),
+            (
+                "Дніпро",
+                "АТ «ДТЕК Дніпровські електромережі»",
+                "dnem",
+                "dnipro",
+            ),
+            (
+                "Одеса",
+                "АТ «ДТЕК Одеські електромережі»",
+                "oem",
+                "odesa",
+            ),
+        )
+        assert calls == [
+            "kyiv",
+            "kyiv-region",
+            "dnipro",
+            "odesa",
+            "kyiv",
+            "kyiv-region",
+            "dnipro",
+            "odesa",
+        ]
+        for region_name, provider_name, network, upstream_region in expected_mappings:
+            groups = network_data[region_name]["outage-data-ua"]
+            assert tuple(groups) == expected_groups
+            assert dtek_data[region_name][provider_name] == {
+                group: f"/dtek/{network}/{group}.ics" for group in expected_groups
+            }
+            assert upstream_region in calls
+
+    asyncio.run(check())
+
+
+def test_refresh_dtek_regions_uses_all_four_regions(monkeypatch):
+    import asyncio
+
+    provider = OutageDataUa()
+    calls = []
+
+    async def fake_planned_outages(region):
+        calls.append(region)
+        if region == "kyiv-region":
+            raise RuntimeError("region fetch failed")
+        return {}
+
+    monkeypatch.setattr(provider, "planned_outages", fake_planned_outages)
+    asyncio.run(provider.refresh_dtek_regions())
+    assert calls == ["kyiv", "kyiv-region", "dnipro", "odesa"]
 
 
 def test_existing_dtek_and_new_provider_remain():
@@ -110,4 +290,258 @@ def test_existing_dtek_and_new_provider_remain():
 
     rules = {rule.rule for rule in app.url_map.iter_rules()}
     assert "/dtek/<string:network>/<string:group>.ics" in rules
-    assert "/outage-data-ua/<string:region>/<string:group>.ics" in rules
+
+
+def test_dtek_endpoints_call_mapped_upstream_regions(monkeypatch):
+    import asyncio
+
+    from app.main import app, outage_data_ua
+
+    calls = []
+
+    async def fake_planned_outages(region):
+        calls.append(region)
+        return {"1.1": []}
+
+    monkeypatch.setattr(
+        outage_data_ua,
+        "planned_outages",
+        fake_planned_outages,
+    )
+
+    async def check():
+        client = app.test_client()
+        for network in ("kem", "krem", "dnem", "oem"):
+            response = await client.get(f"/dtek/{network}/1.1.ics")
+            assert response.status_code == 200
+
+    asyncio.run(check())
+    assert calls == ["kyiv", "kyiv-region", "dnipro", "odesa"]
+
+
+def test_dtek_ics_parses_fallback_schedule_and_lists_all_regions(monkeypatch):
+    import asyncio
+
+    import app.main as main_module
+    from app.main import app
+
+    provider = main_module.outage_data_ua
+    zone = ZoneInfo("Europe/Kyiv")
+    today = datetime.combine(datetime.now(zone).date(), time(), tzinfo=zone)
+    timestamp = str(int(today.timestamp()))
+    last_updated = datetime.now(UTC).isoformat()
+    groups_by_region = {
+        region: "GPV16.1" if region == "kyiv" else "GPV1.1"
+        for _, _, _, region in DTEK_REGIONS
+    }
+
+    async def fake_get(region):
+        source_group = groups_by_region[region]
+        return {
+            "regionId": region,
+            "lastUpdated": last_updated,
+            "fact": {
+                "update": None,
+                "today": int(timestamp),
+                "data": {timestamp: {source_group: {"1": "no"}}},
+            },
+            "preset": {
+                "sch_names": {
+                    source_group: f"Черга {source_group.removeprefix('GPV')}"
+                },
+                "time_zone": {"1": ["1", "00:00", "01:00"]},
+            },
+            "meta": {
+                "fallback": True,
+                "emergency": False,
+                "bulletin": "cleared",
+            },
+            "lastUpdateStatus": {
+                "status": "parsed",
+                "ok": True,
+                "code": 200,
+            },
+        }
+
+    monkeypatch.setattr(provider, "_get", fake_get)
+
+    async def check():
+        await provider.planned_outages.cache.clear()
+        await main_module.dtek.cache.clear()
+        try:
+            async with app.test_request_context("/"):
+                ui_data = await provider.dtek_networks()
+
+            for region_name, provider_name, network, upstream_region in DTEK_REGIONS:
+                group = "16.1" if upstream_region == "kyiv" else "1.1"
+                assert ui_data[region_name][provider_name] == {
+                    group: f"/dtek/{network}/{group}.ics"
+                }
+
+            response = await app.test_client().get("/dtek/kem/16.1.ics")
+            assert response.status_code == 200
+            body = await response.get_data(as_text=True)
+            assert "BEGIN:VEVENT" in body
+            assert "SUMMARY:Заплановане відключення світла" in body
+        finally:
+            await provider.planned_outages.cache.clear()
+            await main_module.dtek.cache.clear()
+
+    asyncio.run(check())
+
+
+def test_main_does_not_import_old_dtek_provider(monkeypatch):
+    import app.main as main_module
+
+    assert not hasattr(main_module, "dtek_shutdowns")
+    assert hasattr(main_module, "Browser")
+
+
+def test_index_builds_only_existing_dtek_region_shapes(monkeypatch):
+    import asyncio
+
+    import app.main as main_module
+    from app.main import app, outage_data_ua
+    from app.providers.yasno import Dso, Region
+
+    async def fake_dtek_networks():
+        return {
+            "Київ": {
+                "ПрАТ «ДТЕК Київські електромережі»": {
+                    "1.1": "/dtek/kem/1.1.ics",
+                    "10.1": "/dtek/kem/10.1.ics",
+                }
+            },
+            "Київщина": {
+                "ПрАТ «ДТЕК Київські регіональні електромережі»": {
+                    "1.1": "/dtek/krem/1.1.ics"
+                }
+            },
+            "Дніпро": {
+                "АТ «ДТЕК Дніпровські електромережі»": {"1.1": "/dtek/dnem/1.1.ics"}
+            },
+            "Одеса": {"АТ «ДТЕК Одеські електромережі»": {"1.1": "/dtek/oem/1.1.ics"}},
+        }
+
+    async def fake_regions():
+        dso = Dso(id=301, name="ЦЕК")
+        region = Region(id=3, value="Дніпро", dsos=[dso])
+        dso.region = region
+        return [region]
+
+    async def fake_gcals():
+        return {}
+
+    monkeypatch.setattr(outage_data_ua, "dtek_networks", fake_dtek_networks)
+    monkeypatch.setattr(
+        outage_data_ua,
+        "networks",
+        lambda: (_ for _ in ()).throw(AssertionError("index should use dtek_networks")),
+    )
+    monkeypatch.setattr(main_module.yasno_blackout, "regions", fake_regions)
+    monkeypatch.setattr(main_module, "get_gcals", fake_gcals)
+
+    async def check():
+        client = app.test_client()
+        response = await client.get("/")
+        assert response.status_code == 200
+        body = await response.get_data(as_text=True)
+        for region, provider, network in (
+            ("Київ", "ПрАТ «ДТЕК Київські електромережі»", "kem"),
+            (
+                "Київщина",
+                "ПрАТ «ДТЕК Київські регіональні електромережі»",
+                "krem",
+            ),
+            ("Дніпро", "АТ «ДТЕК Дніпровські електромережі»", "dnem"),
+            ("Одеса", "АТ «ДТЕК Одеські електромережі»", "oem"),
+        ):
+            assert region in body
+            assert provider in body
+            assert f"/dtek/{network}/1.1.ics" in body
+        assert "outage-data-ua</" not in body
+        assert "/outage-data-ua/" not in body
+        assert "Львів" not in body
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("value", "enabled"),
+    [
+        ("1", True),
+        ("true", True),
+        ("yes", True),
+        ("on", True),
+        ("false", False),
+        (None, False),
+    ],
+)
+def test_playwright_startup_and_shutdown(monkeypatch, value, enabled):
+    import asyncio
+    import importlib
+
+    from app import providers
+
+    if value is None:
+        monkeypatch.delenv("ENABLE_PLAYWRIGHT", raising=False)
+    else:
+        monkeypatch.setenv("ENABLE_PLAYWRIGHT", value)
+
+    instances = []
+
+    class FakeBrowser:
+        def __init__(self, **kwargs):
+            self.run_calls = 0
+            self.shutdown_calls = 0
+            instances.append(self)
+
+        async def run(self):
+            self.run_calls += 1
+
+        async def shutdown(self):
+            self.shutdown_calls += 1
+
+    monkeypatch.setattr(providers, "Browser", FakeBrowser)
+    module = importlib.reload(importlib.import_module("app.main"))
+    scheduled = []
+    run_tasks = []
+
+    def add_background_task(task):
+        scheduled.append(task)
+        if getattr(task, "__name__", None) == "run":
+            run_tasks.append(asyncio.create_task(task()))
+        return task
+
+    monkeypatch.setattr(module.app, "add_background_task", add_background_task)
+    monkeypatch.setenv("PUBLIC_HEALTHCHECK_ENDPOINT", "https://healthcheck.invalid/")
+
+    async def check_lifecycle():
+        await module.startup()
+        scheduled_names = {getattr(task, "__name__", "") for task in scheduled}
+        assert {
+            "refresh_index_cache",
+            "refresh_outage_data_cache",
+            "spin_up",
+        } <= scheduled_names
+
+        browser_tasks = [
+            task
+            for task in scheduled
+            if getattr(task, "__self__", None) is module.browser
+            and getattr(task, "__name__", None) == "run"
+        ]
+        assert bool(browser_tasks) is enabled
+        assert (module.browser is not None) is enabled
+        assert len(instances) == int(enabled)
+
+        if run_tasks:
+            await asyncio.gather(*run_tasks)
+        await module.shutdown()
+
+    asyncio.run(check_lifecycle())
+    if enabled:
+        assert instances[0].shutdown_calls == 1
+        assert instances[0].run_calls == 1
+    else:
+        assert not instances

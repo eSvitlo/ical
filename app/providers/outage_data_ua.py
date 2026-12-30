@@ -1,6 +1,7 @@
 import logging
 import re
 from collections import defaultdict
+from contextlib import suppress
 from datetime import UTC, datetime, time, timedelta
 from typing import Any, ClassVar
 from zoneinfo import ZoneInfo
@@ -12,6 +13,18 @@ from quart import url_for
 from . import EventTitle, Slot
 
 logger = logging.getLogger(__name__)
+
+DTEK_REGIONS = (
+    ("Київ", "ПрАТ «ДТЕК Київські електромережі»", "kem", "kyiv"),
+    (
+        "Київщина",
+        "ПрАТ «ДТЕК Київські регіональні електромережі»",
+        "krem",
+        "kyiv-region",
+    ),
+    ("Дніпро", "АТ «ДТЕК Дніпровські електромережі»", "dnem", "dnipro"),
+    ("Одеса", "АТ «ДТЕК Одеські електромережі»", "oem", "odesa"),
+)
 
 
 class OutageDataUa:
@@ -75,16 +88,24 @@ class OutageDataUa:
     @staticmethod
     def _is_reliable(result: dict[str, Any]) -> bool:
         meta = result.get("meta")
-        if isinstance(meta, dict) and meta.get("fallback") is True:
+        is_fallback = isinstance(meta, dict) and meta.get("fallback") is True
+        if is_fallback:
             logger.warning("Fallback outage schedule received")
-            return False
 
         status = result.get("lastUpdateStatus")
+        if is_fallback and (
+            not isinstance(status, dict) or status.get("ok") is not True
+        ):
+            logger.warning("Fallback outage schedule has no successful update status")
+            return False
         if isinstance(status, dict) and status.get("ok") is False:
             logger.warning("Outage schedule update status is not ok")
             return False
 
         last_updated = result.get("lastUpdated")
+        if is_fallback and not isinstance(last_updated, str):
+            logger.warning("Fallback outage schedule has no update timestamp")
+            return False
         if isinstance(last_updated, str):
             try:
                 updated = datetime.fromisoformat(last_updated)
@@ -307,11 +328,23 @@ class OutageDataUa:
                 slots[group] = [emergency_slot]
         return dict(slots)
 
+    @staticmethod
+    def region_for_dtek_network(network: str) -> str:
+        for _, _, dtek_network, region in DTEK_REGIONS:
+            if network == dtek_network:
+                return region
+        raise KeyError(f"Unsupported DTEK network: {network}")
+
+    async def refresh_dtek_regions(self) -> None:
+        for _, _, _, region in DTEK_REGIONS:
+            with suppress(Exception):
+                await self.planned_outages(region)
+
     async def networks(self) -> dict[str, dict[str, dict[str, str]]]:
         networks: dict[str, dict[str, dict[str, str]]] = defaultdict(dict)
         for region, display_name in self.REGION_MAP.items():
             try:
-                schedules = await self.planned_outages(region)
+                source_data = await self._get(region)
             except TimeoutError, OSError, ValueError, KeyError, TypeError:
                 logger.exception(
                     "Unable to load outage-data-ua groups for region %s",
@@ -319,16 +352,32 @@ class OutageDataUa:
                 )
                 continue
 
-            if schedules:
+            groups = self.discover_groups(source_data)
+            if groups:
                 networks[display_name]["outage-data-ua"] = {
                     group: url_for(
                         "outage_data_ua_calendar",
                         region=region,
                         group=group,
                     )
-                    for group in sorted(
-                        schedules,
-                        key=self._numeric_sort_key,
-                    )
+                    for group in groups
                 }
         return dict(networks)
+
+    async def dtek_networks(self) -> dict[str, dict[str, dict[str, str]]]:
+        networks = await self.networks()
+        dtek_networks = {}
+
+        for region_name, provider_name, network, source_region in DTEK_REGIONS:
+            source_region_name = self.REGION_MAP.get(source_region)
+            providers = (
+                networks.get(source_region_name, {}) if source_region_name else {}
+            )
+            groups = next(iter(providers.values()), {})
+            dtek_networks[region_name] = {
+                provider_name: {
+                    group: url_for("dtek", network=network, group=group)
+                    for group in sorted(groups, key=self._numeric_sort_key)
+                }
+            }
+        return dtek_networks

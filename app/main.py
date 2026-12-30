@@ -19,7 +19,6 @@ from redis.connection import parse_url
 from .gcal import get_gcals
 from .logger import HealthCheckFilter
 from .providers import Browser, Group, Slots
-from .providers.dtek import DtekNetwork, DtekShutdowns
 from .providers.outage_data_ua import OutageDataUa
 from .providers.yasno import YasnoBlackout
 
@@ -50,12 +49,21 @@ BROWSER_MAX_INACTIVITY = os.getenv("BROWSER_MAX_INACTIVITY")
 BROWSER_MAX_REQUESTS = os.getenv("BROWSER_MAX_REQUESTS")
 
 yasno_blackout = YasnoBlackout()
-browser = Browser(
-    max_inactivity=BROWSER_MAX_INACTIVITY,
-    max_requests=BROWSER_MAX_REQUESTS,
-)
-dtek_shutdowns = DtekShutdowns(browser, cache_kwargs)
 outage_data_ua = OutageDataUa(cache_kwargs)
+enable_playwright = os.getenv("ENABLE_PLAYWRIGHT", "false").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+browser = (
+    Browser(
+        max_inactivity=BROWSER_MAX_INACTIVITY,
+        max_requests=BROWSER_MAX_REQUESTS,
+    )
+    if enable_playwright
+    else None
+)
 
 
 @app.route("/favicon.ico")
@@ -74,9 +82,7 @@ async def index() -> Response:
     try:
         regions = await yasno_blackout.regions()
         gcals = await get_gcals()
-        data = dtek_shutdowns.networks()
-        for region, dsos in (await outage_data_ua.networks()).items():
-            data.setdefault(region, {}).update(dsos)
+        data = await outage_data_ua.dtek_networks()
     except TimeoutError:
         return Response(status=504)
     except OSError, KeyError, TypeError:
@@ -128,8 +134,8 @@ async def yasno(region: int, dso: int, group: str) -> Response:
 @cached(ttl=60, skip_cache_func=response_filter, **cache_kwargs)
 async def dtek(network: str, group: str) -> Response:
     try:
-        network = DtekNetwork(network)
-        planned_outages = await dtek_shutdowns.planned_outages(network=network)
+        region = outage_data_ua.region_for_dtek_network(network)
+        planned_outages = await outage_data_ua.planned_outages(region)
         slots = planned_outages[group] if planned_outages else []
     except TimeoutError:
         return Response(status=504)
@@ -186,11 +192,10 @@ async def startup():
                 await asyncio.sleep(60)
 
     @app.add_background_task
-    async def refresh_dtek_cache():
+    async def refresh_outage_data_cache():
         while True:
             with suppress(Exception):
-                for network in dtek_shutdowns.map:
-                    await dtek_shutdowns.planned_outages(network=network)
+                await outage_data_ua.refresh_dtek_regions()
             await asyncio.sleep(60)
 
     if public_healthcheck_endpoint := os.getenv("PUBLIC_HEALTHCHECK_ENDPOINT"):
@@ -203,9 +208,11 @@ async def startup():
                         await session.get(public_healthcheck_endpoint)
                     await asyncio.sleep(60)
 
-    app.add_background_task(browser.run)
+    if browser is not None:
+        app.add_background_task(browser.run)
 
 
 @app.after_serving
 async def shutdown():
-    await browser.shutdown()
+    if browser is not None:
+        await browser.shutdown()
