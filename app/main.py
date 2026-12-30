@@ -20,6 +20,7 @@ from .gcal import get_gcals
 from .logger import HealthCheckFilter
 from .providers import Browser, Group, Slots
 from .providers.dtek import DtekNetwork, DtekShutdowns
+from .providers.outage_data_ua import OutageDataUa
 from .providers.yasno import YasnoBlackout
 
 logging.getLogger("hypercorn.access").addFilter(HealthCheckFilter())
@@ -54,6 +55,7 @@ browser = Browser(
     max_requests=BROWSER_MAX_REQUESTS,
 )
 dtek_shutdowns = DtekShutdowns(browser, cache_kwargs)
+outage_data_ua = OutageDataUa(cache_kwargs)
 
 
 @app.route("/favicon.ico")
@@ -73,6 +75,8 @@ async def index() -> Response:
         regions = await yasno_blackout.regions()
         gcals = await get_gcals()
         data = dtek_shutdowns.networks()
+        for region, dsos in (await outage_data_ua.networks()).items():
+            data.setdefault(region, {}).update(dsos)
     except TimeoutError:
         return Response(status=504)
     except OSError, KeyError, TypeError:
@@ -134,6 +138,21 @@ async def dtek(network: str, group: str) -> Response:
         return Response(status=204)
 
     return create_calendar("DTEK Shutdowns", group, slots)
+
+
+@app.route("/outage-data-ua/<string:region>/<string:group>.ics")
+@cached(ttl=60, skip_cache_func=response_filter, **cache_kwargs)
+async def outage_data_ua_calendar(region: str, group: str) -> Response:
+    try:
+        planned_outages = await outage_data_ua.planned_outages(region)
+        slots = planned_outages.get(group, [])
+    except TimeoutError:
+        return Response(status=504)
+    except OSError, KeyError, TypeError, ValueError:
+        app.logger.exception("Unexpected error while serving outage-data-ua calendar")
+        return Response(status=204)
+
+    return create_calendar("Outage Data UA", group, slots)
 
 
 def create_calendar(name: str, group: str, slots: list[Slots]) -> Response:

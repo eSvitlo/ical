@@ -1,6 +1,5 @@
 import asyncio
 from collections import defaultdict
-from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from enum import StrEnum, auto
 from zoneinfo import ZoneInfo
@@ -9,7 +8,7 @@ from aiocache import cached
 from playwright.async_api import Page
 from quart import url_for
 
-from . import Browser, BrowserJobBase, EventTitle, Group
+from . import Browser, BrowserJobBase, EventTitle, Group, Slot
 
 GROUP_MAP = {
     "GPV1.1": Group.G1_1,
@@ -36,13 +35,6 @@ class State(StrEnum):
     YES = auto()
     FIRST = auto()
     SECOND = auto()
-
-
-@dataclass
-class Slot:
-    dt_start: datetime
-    dt_end: datetime
-    title: str = EventTitle.SCHEDULED
 
 
 class BrowserJob(BrowserJobBase):

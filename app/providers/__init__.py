@@ -42,6 +42,13 @@ class EventTitle(StrEnum):
     EMERGENCY = "🚨 Екстрені відключення світла"
 
 
+@dataclass
+class Slot:
+    dt_start: datetime
+    dt_end: datetime
+    title: str = EventTitle.SCHEDULED
+
+
 class Slots(Protocol):
     title: str
     dt_start: datetime

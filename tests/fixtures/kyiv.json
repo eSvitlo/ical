@@ -1,0 +1,41 @@
+{
+  "regionId": "kyiv",
+  "lastUpdated": "2026-12-31T00:00:00Z",
+  "fact": {
+    "data": {
+      "1798668000": {
+        "GPV1.1": {
+          "1": "no",
+          "2": "first",
+          "3": "second",
+          "4": "yes",
+          "5": "maybe",
+          "6": "mfirst",
+          "7": "msecond"
+        },
+        "GPV2.1": {"1": "no"},
+        "GPV10.1": {"1": "yes"}
+      }
+    }
+  },
+  "preset": {
+    "sch_names": {
+      "GPV1.1": "Черга 1.1",
+      "GPV2.1": "Черга 2.1",
+      "GPV10.1": "Черга 10.1"
+    },
+    "time_zone": {
+      "1": ["00-01", "00:00", "01:00"],
+      "2": ["01-02", "01:00", "02:00"],
+      "3": ["02-03", "02:00", "03:00"]
+    }
+  },
+  "attention": {"text": "Відновлено планові графіки."},
+  "lastUpdateStatus": {"status": "parsed", "ok": true, "code": 200},
+  "meta": {
+    "fallback": false,
+    "emergency": false,
+    "bulletin": "cleared"
+  },
+  "regionAffiliation": "м. Київ"
+}
