@@ -123,7 +123,7 @@ async def yasno(region: int, dso: int, group: str) -> Response:
         slots = planned_outages[group]
     except TimeoutError:
         return Response(status=504)
-    except OSError, KeyError, TypeError:
+    except OSError, KeyError, TypeError, ClientError:
         app.logger.exception("Unexpected error while serving Yasno outage calendar")
         return Response(status=204)
 
