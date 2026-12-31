@@ -1,10 +1,11 @@
 import json
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from app.providers import Slot
 from app.providers.outage_data_ua import DTEK_REGIONS, OutageDataUa
 
 FIXTURE = Path(__file__).with_name("fixtures") / "kyiv.json"
@@ -50,6 +51,54 @@ def test_confirmed_states_and_uncertain_states():
     assert (slots[1].dt_end - slots[1].dt_start).total_seconds() == 1800
 
 
+def test_gpv16_1_verified_schedule():
+    provider = OutageDataUa()
+    schedule = {
+        "1": "no",
+        "2": "no",
+        "3": "no",
+        "4": "no",
+        "5": "yes",
+        "6": "yes",
+        "7": "yes",
+        "8": "second",
+        "9": "no",
+        "10": "no",
+        "11": "no",
+        "12": "no",
+        "13": "no",
+        "14": "no",
+        "15": "no",
+        "16": "first",
+        "17": "yes",
+        "18": "yes",
+        "19": "no",
+        "20": "no",
+        "21": "no",
+        "22": "no",
+        "23": "no",
+        "24": "no",
+    }
+    slots = provider._parse_fact(
+        {
+            "meta": {"fallback": True},
+            "fact": {"data": {"1798668000": {"GPV16.1": schedule}}},
+        }
+    )["16.1"]
+
+    assert [
+        (
+            slot.dt_start.strftime("%H:%M"),
+            slot.dt_end.strftime("%H:%M"),
+        )
+        for slot in slots
+    ] == [
+        ("00:00", "04:00"),
+        ("07:30", "15:30"),
+        ("18:00", "00:00"),
+    ]
+
+
 def test_consecutive_intervals_merge():
     provider = OutageDataUa()
     slots = provider._parse_fact(
@@ -58,6 +107,25 @@ def test_consecutive_intervals_merge():
 
     assert len(slots) == 1
     assert (slots[0].dt_end - slots[0].dt_start).total_seconds() == 7200
+
+
+def test_join_slots_sorts_before_merging():
+    zone = ZoneInfo("Europe/Kyiv")
+    base = datetime(2026, 12, 31, tzinfo=zone)
+    later = Slot(
+        dt_start=base + timedelta(hours=1),
+        dt_end=base + timedelta(hours=2),
+    )
+    earlier = Slot(
+        dt_start=base,
+        dt_end=base + timedelta(hours=1),
+    )
+
+    joined = OutageDataUa._join_slots([later, earlier])
+
+    assert len(joined) == 1
+    assert joined[0].dt_start == earlier.dt_start
+    assert joined[0].dt_end == later.dt_end
 
 
 def test_timezone_timestamp():
@@ -73,25 +141,33 @@ def test_timezone_timestamp():
 
 def test_missing_empty_and_invalid_fact_data():
     provider = OutageDataUa()
-    assert provider._parse_fact({}) == {}
-    assert provider._parse_fact({"fact": {}}) == {}
+    with pytest.raises((KeyError, TypeError)):
+        provider._parse_fact({})
+    with pytest.raises(KeyError):
+        provider._parse_fact({"fact": {}})
     assert provider._parse_fact({"fact": {"data": {}}}) == {}
-    assert (
-        provider._parse_fact({"fact": {"data": {"bad": {"GPV1.1": {"1": "no"}}}}}) == {}
-    )
+    with pytest.raises(TypeError):
+        provider._parse_fact({"fact": {"data": None}})
+    with pytest.raises(ValueError):
+        provider._parse_fact({"fact": {"data": {"bad": {"GPV1.1": {"1": "no"}}}}})
 
 
-def test_fallback_stale_and_failed_status():
+def test_fallback_without_status_is_still_parsed():
     provider = OutageDataUa()
-    fresh_fallback = {
+    result = {
         "meta": {"fallback": True},
-        "lastUpdateStatus": {"ok": True},
-        "lastUpdated": datetime.now(UTC).isoformat(),
+        "fact": {
+            "data": {
+                "1798668000": {
+                    "GPV16.1": {
+                        "1": "no",
+                        "2": "no",
+                    }
+                }
+            }
+        },
     }
-    assert provider._is_reliable(fresh_fallback)
-    assert not provider._is_reliable({"meta": {"fallback": True}})
-    assert not provider._is_reliable({"lastUpdateStatus": {"ok": False}})
-    assert not provider._is_reliable({"lastUpdated": "2020-01-01T00:00:00Z"})
+    assert len(provider._parse_fact(result)["16.1"]) == 1
 
 
 def test_emergency_active_and_cleared():
@@ -105,14 +181,7 @@ def test_emergency_active_and_cleared():
 
 
 def test_region_mapping_only_existing_regions():
-    provider = OutageDataUa()
-    assert provider.REGION_MAP == {
-        "kyiv": "Київ",
-        "kyiv-region": "Київщина",
-        "dnipro": "Дніпро",
-        "odesa": "Одеса",
-    }
-    assert "lviv" not in provider.REGION_MAP
+    assert "lviv" not in {region for _, _, _, region in DTEK_REGIONS}
     assert DTEK_REGIONS == (
         ("Київ", "ПрАТ «ДТЕК Київські електромережі»", "kem", "kyiv"),
         (
@@ -147,19 +216,22 @@ def test_dtek_networks_builds_ui_links_and_keeps_empty_regions(monkeypatch):
     from app.main import app
 
     provider = OutageDataUa()
+    groups = {
+        "kyiv": ("GPV10.1", "GPV2.1", "GPV1.1"),
+        "kyiv-region": (),
+        "dnipro": (),
+        "odesa": (),
+    }
 
-    async def fake_networks():
-        return {
-            "Київ": {
-                "upstream display label": {
-                    "10.1": "/outage-data-ua/kyiv/10.1.ics",
-                    "2.1": "/outage-data-ua/kyiv/2.1.ics",
-                    "1.1": "/outage-data-ua/kyiv/1.1.ics",
-                }
+    async def fake_get(region):
+        if region == "kyiv":
+            return {
+                "preset": {"sch_names": {group: group for group in groups[region]}},
+                "fact": {"data": {}},
             }
-        }
+        return {"fact": {"data": {}}, "preset": {"sch_names": {}}}
 
-    monkeypatch.setattr(provider, "networks", fake_networks)
+    monkeypatch.setattr(provider, "_get", fake_get)
 
     async def check():
         async with app.test_request_context("/"):
