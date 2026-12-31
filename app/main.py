@@ -146,21 +146,6 @@ async def dtek(network: str, group: str) -> Response:
     return create_calendar("DTEK Shutdowns", group, slots)
 
 
-@app.route("/outage-data-ua/<string:region>/<string:group>.ics")
-@cached(ttl=60, skip_cache_func=response_filter, **cache_kwargs)
-async def outage_data_ua_calendar(region: str, group: str) -> Response:
-    try:
-        planned_outages = await outage_data_ua.planned_outages(region)
-        slots = planned_outages.get(group, [])
-    except TimeoutError:
-        return Response(status=504)
-    except OSError, KeyError, TypeError, ValueError, ClientError:
-        app.logger.exception("Unexpected error while serving outage-data-ua calendar")
-        return Response(status=204)
-
-    return create_calendar("Outage Data UA", group, slots)
-
-
 def create_calendar(name: str, group: str, slots: list[Slots]) -> Response:
     cal = Calendar()
     cal.add("prodid", f"-//eSvitlo//{name} Calendar//UK")
