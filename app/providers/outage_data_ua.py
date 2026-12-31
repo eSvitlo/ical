@@ -106,6 +106,37 @@ class OutageDataUa:
         return sorted(public_groups, key=cls._numeric_sort_key)
 
     @staticmethod
+    def _hour_bounds(
+        base: datetime,
+        hour: int,
+        time_zone: Any,
+    ) -> tuple[datetime, datetime]:
+        if isinstance(time_zone, dict):
+            bounds = time_zone.get(str(hour))
+            if isinstance(bounds, list) and len(bounds) >= 3:
+                try:
+
+                    def minutes(value: str) -> int:
+                        hour_text, minute_text = value.split(":")
+                        return int(hour_text) * 60 + int(minute_text)
+
+                    start_minutes = minutes(str(bounds[1]))
+                    end_minutes = minutes(str(bounds[2]))
+                    if end_minutes == 0:
+                        end_minutes = 24 * 60
+                    return (
+                        base + timedelta(minutes=start_minutes),
+                        base + timedelta(minutes=end_minutes),
+                    )
+                except TypeError, ValueError:
+                    pass
+
+        return (
+            base + timedelta(hours=hour - 1),
+            base + timedelta(hours=hour),
+        )
+
+    @staticmethod
     def _join_slots(slots: list[Slot]) -> list[Slot]:
         if not slots:
             return []
@@ -141,6 +172,8 @@ class OutageDataUa:
         if not data:
             return {}
 
+        preset = result.get("preset")
+        time_zone = preset.get("time_zone") if isinstance(preset, dict) else None
         zone = ZoneInfo("Europe/Kyiv")
         slots: dict[str, list[Slot]] = defaultdict(list)
 
@@ -175,38 +208,21 @@ class OutageDataUa:
                     try:
                         hour = int(hour_text)
                     except TypeError, ValueError:
-                        logger.warning(
-                            "Invalid hourly entry %r for group %s",
-                            hour_text,
-                            source_group,
+                        raise ValueError(
+                            f"Invalid hour index {hour_text!r} for group "
+                            f"{source_group} on {day.date().isoformat()}"
+                        ) from None
+
+                    if hour < 1 or hour > 24:
+                        raise ValueError(
+                            f"Hour index {hour_text!r} out of range for group "
+                            f"{source_group} on {day.date().isoformat()}"
                         )
-                        continue
 
                     if state not in self.CONFIRMED_STATES:
                         continue
 
-                    if (
-                        not isinstance(hour, int)
-                        or isinstance(hour, bool)
-                        or hour < 1
-                        or hour > 24
-                    ):
-                        logger.warning(
-                            "Invalid hourly index %r for group %s",
-                            hour_text,
-                            source_group,
-                        )
-                        continue
-                    start = base + timedelta(hours=hour - 1)
-                    end = (
-                        datetime.combine(
-                            base.date() + timedelta(days=1),
-                            time(),
-                            tzinfo=zone,
-                        )
-                        if hour == 24
-                        else base + timedelta(hours=hour)
-                    )
+                    start, end = self._hour_bounds(base, hour, time_zone)
 
                     if state == "first":
                         end = start + timedelta(minutes=30)

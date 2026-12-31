@@ -139,6 +139,33 @@ def test_timezone_timestamp():
     assert slot.dt_start.date().isoformat() == "2026-12-31"
 
 
+def test_nonstandard_time_zone_bounds_are_preserved():
+    provider = OutageDataUa()
+    slots = provider._parse_fact(
+        {
+            "fact": {"data": {"1798668000": {"GPV1.1": {"1": "no"}}}},
+            "preset": {"time_zone": {"1": ["custom", "00:15", "01:15"]}},
+        }
+    )["1.1"]
+
+    assert slots[0].dt_start.strftime("%H:%M") == "00:15"
+    assert slots[0].dt_end.strftime("%H:%M") == "01:15"
+
+
+@pytest.mark.parametrize("hour_text", ["invalid", "0", "25"])
+def test_invalid_hour_raises_with_schedule_context(hour_text):
+    provider = OutageDataUa()
+    with pytest.raises(ValueError) as error:
+        provider._parse_fact(
+            {"fact": {"data": {"1798668000": {"GPV1.1": {hour_text: "no"}}}}}
+        )
+
+    message = str(error.value)
+    assert "GPV1.1" in message
+    assert "2026-12-31" in message
+    assert hour_text in message
+
+
 def test_missing_empty_and_invalid_fact_data():
     provider = OutageDataUa()
     with pytest.raises((KeyError, TypeError)):
@@ -389,6 +416,38 @@ def test_dtek_endpoints_call_mapped_upstream_regions(monkeypatch):
 
     asyncio.run(check())
     assert calls == ["kyiv", "kyiv-region", "dnipro", "odesa"]
+
+
+def test_routes_handle_aiohttp_client_errors(monkeypatch):
+    import asyncio
+
+    from aiohttp import ClientError
+
+    import app.main as main_module
+
+    async def fail(*args, **kwargs):
+        raise ClientError("network failed")
+
+    monkeypatch.setattr(main_module.yasno_blackout, "regions", fail)
+    monkeypatch.setattr(main_module.yasno_blackout, "planned_outages", fail)
+    monkeypatch.setattr(main_module.outage_data_ua, "planned_outages", fail)
+
+    async def check():
+        await main_module.index.cache.clear()
+        await main_module.yasno.cache.clear()
+        await main_module.dtek.cache.clear()
+        await main_module.outage_data_ua_calendar.cache.clear()
+        client = main_module.app.test_client()
+        for path in (
+            "/",
+            "/yasno/1/100/G1.1.ics",
+            "/dtek/kem/1.1.ics",
+            "/outage-data-ua/kyiv/1.1.ics",
+        ):
+            response = await client.get(path)
+            assert response.status_code == 204
+
+    asyncio.run(check())
 
 
 def test_dtek_ics_parses_fallback_schedule_and_lists_all_regions(monkeypatch):
