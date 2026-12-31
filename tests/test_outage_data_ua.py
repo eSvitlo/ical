@@ -450,6 +450,29 @@ def test_routes_handle_aiohttp_client_errors(monkeypatch):
     asyncio.run(check())
 
 
+def test_dtek_route_returns_204_for_invalid_fact(monkeypatch):
+    import asyncio
+
+    import app.main as main_module
+
+    async def invalid_fact(region):
+        return {"fact": {}}
+
+    monkeypatch.setattr(main_module.outage_data_ua, "_get", invalid_fact)
+
+    async def check():
+        await main_module.outage_data_ua.planned_outages.cache.clear()
+        await main_module.dtek.cache.clear()
+        try:
+            response = await main_module.app.test_client().get("/dtek/kem/1.1.ics")
+            assert response.status_code == 204
+        finally:
+            await main_module.outage_data_ua.planned_outages.cache.clear()
+            await main_module.dtek.cache.clear()
+
+    asyncio.run(check())
+
+
 def test_dtek_ics_parses_fallback_schedule_and_lists_all_regions(monkeypatch):
     import asyncio
 

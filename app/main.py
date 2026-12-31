@@ -139,7 +139,7 @@ async def dtek(network: str, group: str) -> Response:
         slots = planned_outages[group] if planned_outages else []
     except TimeoutError:
         return Response(status=504)
-    except OSError, KeyError, ValueError, ClientError:
+    except OSError, KeyError, TypeError, ValueError, ClientError:
         app.logger.exception("Unexpected error while serving DTEK outage calendar")
         return Response(status=204)
 
