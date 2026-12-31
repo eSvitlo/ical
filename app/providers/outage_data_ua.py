@@ -7,7 +7,7 @@ from typing import Any, ClassVar
 from zoneinfo import ZoneInfo
 
 from aiocache import cached
-from aiohttp import ClientSession, ClientTimeout
+from aiohttp import ClientError, ClientSession, ClientTimeout
 from quart import url_for
 
 from . import EventTitle, Slot
@@ -33,19 +33,7 @@ class OutageDataUa:
         "raw/refs/heads/main/data/{region}.json"
     )
 
-    REGION_MAP: ClassVar[dict[str, str]] = {
-        "kyiv": "Київ",
-        "kyiv-region": "Київщина",
-        "dnipro": "Дніпро",
-        "odesa": "Одеса",
-    }
     CONFIRMED_STATES: ClassVar[set[str]] = {"no", "first", "second"}
-    IGNORED_STATES: ClassVar[set[str]] = {
-        "yes",
-        "maybe",
-        "mfirst",
-        "msecond",
-    }
 
     def __init__(self, cache_kwargs: dict | None = None):
         if cache_kwargs:
@@ -56,71 +44,25 @@ class OutageDataUa:
             )(self.planned_outages)
 
     async def _get(self, region: str) -> dict[str, Any]:
-        if region not in self.REGION_MAP:
+        if region not in {config[3] for config in DTEK_REGIONS}:
             raise KeyError(f"Unsupported outage-data-ua region: {region}")
 
         url = self.URL_TEMPLATE.format(region=region)
-        try:
-            async with (
-                ClientSession(timeout=ClientTimeout(total=15)) as session,
-                session.get(url) as response,
-            ):
-                response.raise_for_status()
-                try:
-                    result = await response.json(content_type=None)
-                except Exception as exc:
-                    raise ValueError("Invalid JSON response") from exc
-        except TimeoutError as exc:
-            raise TimeoutError(
-                f"Timed out fetching outage schedule for {region}"
-            ) from exc
-        except Exception as exc:
-            if isinstance(exc, (KeyError, ValueError)):
-                raise
-            raise ConnectionError(
-                f"HTTP request failed for outage-data-ua region {region}: {exc}"
-            ) from exc
+        async with (
+            ClientSession(timeout=ClientTimeout(total=15)) as session,
+            session.get(url) as response,
+        ):
+            response.raise_for_status()
+            try:
+                result = await response.json(content_type=None)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid JSON response for outage-data-ua region {region}"
+                ) from exc
 
         if not isinstance(result, dict):
             raise TypeError("Unexpected outage-data-ua JSON schema")
         return result
-
-    @staticmethod
-    def _is_reliable(result: dict[str, Any]) -> bool:
-        meta = result.get("meta")
-        is_fallback = isinstance(meta, dict) and meta.get("fallback") is True
-        if is_fallback:
-            logger.warning("Fallback outage schedule received")
-
-        status = result.get("lastUpdateStatus")
-        if is_fallback and (
-            not isinstance(status, dict) or status.get("ok") is not True
-        ):
-            logger.warning("Fallback outage schedule has no successful update status")
-            return False
-        if isinstance(status, dict) and status.get("ok") is False:
-            logger.warning("Outage schedule update status is not ok")
-            return False
-
-        last_updated = result.get("lastUpdated")
-        if is_fallback and not isinstance(last_updated, str):
-            logger.warning("Fallback outage schedule has no update timestamp")
-            return False
-        if isinstance(last_updated, str):
-            try:
-                updated = datetime.fromisoformat(last_updated)
-                if updated.tzinfo is None:
-                    updated = updated.replace(tzinfo=UTC)
-                if datetime.now(UTC) - updated.astimezone(UTC) > timedelta(hours=48):
-                    logger.warning(
-                        "Outage schedule is stale: lastUpdated=%s",
-                        last_updated,
-                    )
-                    return False
-            except TypeError, ValueError:
-                logger.warning("Invalid lastUpdated value: %r", last_updated)
-                return False
-        return True
 
     @staticmethod
     def _active_emergency(result: dict[str, Any]) -> bool:
@@ -164,47 +106,14 @@ class OutageDataUa:
         return sorted(public_groups, key=cls._numeric_sort_key)
 
     @staticmethod
-    def _hour_bounds(
-        base: datetime,
-        hour: int,
-        time_zone: Any,
-    ) -> tuple[datetime, datetime] | None:
-        if not isinstance(hour, int) or isinstance(hour, bool) or hour < 1 or hour > 24:
-            return None
-
-        if isinstance(time_zone, dict):
-            bounds = time_zone.get(str(hour))
-            if isinstance(bounds, list) and len(bounds) >= 3:
-                try:
-
-                    def minutes(value: str) -> int:
-                        hour_text, minute_text = value.split(":")
-                        return int(hour_text) * 60 + int(minute_text)
-
-                    start_minutes = minutes(str(bounds[1]))
-                    end_minutes = minutes(str(bounds[2]))
-                    if end_minutes == 0:
-                        end_minutes = 24 * 60
-                    return (
-                        base + timedelta(minutes=start_minutes),
-                        base + timedelta(minutes=end_minutes),
-                    )
-                except TypeError, ValueError:
-                    pass
-
-        return (
-            base + timedelta(hours=hour - 1),
-            base + timedelta(hours=hour),
-        )
-
-    @staticmethod
     def _join_slots(slots: list[Slot]) -> list[Slot]:
         if not slots:
             return []
 
-        joined = [slots[0]]
+        joined: list[Slot] = []
         for slot in sorted(slots, key=lambda item: item.dt_start):
-            if slot is joined[0]:
+            if not joined:
+                joined.append(slot)
                 continue
             previous = joined[-1]
             if slot.dt_start == previous.dt_end:
@@ -222,16 +131,16 @@ class OutageDataUa:
     ) -> dict[str, list[Slot]]:
         fact = result.get("fact")
         if not isinstance(fact, dict):
-            logger.warning("Missing fact section in outage-data-ua response")
-            return {}
+            raise TypeError("Missing or invalid fact section")
 
         data = fact.get("data")
-        if not isinstance(data, dict) or not data:
-            logger.info("Outage-data-ua fact.data is missing or empty")
+        if "data" not in fact:
+            raise KeyError("Missing fact.data")
+        if not isinstance(data, dict):
+            raise TypeError("Invalid fact.data")
+        if not data:
             return {}
 
-        preset = result.get("preset")
-        time_zone = preset.get("time_zone") if isinstance(preset, dict) else None
         zone = ZoneInfo("Europe/Kyiv")
         slots: dict[str, list[Slot]] = defaultdict(list)
 
@@ -240,16 +149,16 @@ class OutageDataUa:
                 source_groups,
                 dict,
             ):
-                logger.warning("Invalid fact.data date entry: %r", timestamp_text)
-                continue
+                raise TypeError("Invalid fact.data date entry")
             try:
                 timestamp = int(timestamp_text)
                 if timestamp < 0:
                     raise ValueError
                 day = datetime.fromtimestamp(timestamp, tz=UTC).astimezone(zone)
             except OverflowError, OSError, TypeError, ValueError:
-                logger.warning("Invalid schedule timestamp: %r", timestamp_text)
-                continue
+                raise ValueError(
+                    f"Invalid schedule timestamp: {timestamp_text!r}"
+                ) from None
 
             base = datetime.combine(day.date(), time(), tzinfo=zone)
             for source_group, schedule in source_groups.items():
@@ -257,12 +166,10 @@ class OutageDataUa:
                 if public_group is None:
                     continue
                 if not isinstance(schedule, dict):
-                    logger.warning(
-                        "Invalid schedule for group %s on timestamp %s",
-                        source_group,
-                        timestamp_text,
+                    raise TypeError(
+                        f"Invalid schedule for group {source_group} "
+                        f"on timestamp {timestamp_text}"
                     )
-                    continue
 
                 for hour_text, state in schedule.items():
                     try:
@@ -276,23 +183,30 @@ class OutageDataUa:
                         continue
 
                     if state not in self.CONFIRMED_STATES:
-                        if state not in self.IGNORED_STATES:
-                            logger.warning(
-                                "Unknown outage state %r for group %s",
-                                state,
-                                source_group,
-                            )
                         continue
 
-                    bounds = self._hour_bounds(base, hour, time_zone)
-                    if bounds is None:
+                    if (
+                        not isinstance(hour, int)
+                        or isinstance(hour, bool)
+                        or hour < 1
+                        or hour > 24
+                    ):
                         logger.warning(
                             "Invalid hourly index %r for group %s",
                             hour_text,
                             source_group,
                         )
                         continue
-                    start, end = bounds
+                    start = base + timedelta(hours=hour - 1)
+                    end = (
+                        datetime.combine(
+                            base.date() + timedelta(days=1),
+                            time(),
+                            tzinfo=zone,
+                        )
+                        if hour == 24
+                        else base + timedelta(hours=hour)
+                    )
 
                     if state == "first":
                         end = start + timedelta(minutes=30)
@@ -307,9 +221,6 @@ class OutageDataUa:
 
     async def planned_outages(self, region: str) -> dict[str, list[Slot]]:
         result = await self._get(region)
-        if not self._is_reliable(result):
-            return {}
-
         slots = self._parse_fact(result)
         if self._active_emergency(result):
             groups = self.discover_groups(result)
@@ -342,10 +253,17 @@ class OutageDataUa:
 
     async def networks(self) -> dict[str, dict[str, dict[str, str]]]:
         networks: dict[str, dict[str, dict[str, str]]] = defaultdict(dict)
-        for region, display_name in self.REGION_MAP.items():
+        for region_name, _, _, region in DTEK_REGIONS:
             try:
                 source_data = await self._get(region)
-            except TimeoutError, OSError, ValueError, KeyError, TypeError:
+            except (
+                TimeoutError,
+                OSError,
+                ValueError,
+                KeyError,
+                TypeError,
+                ClientError,
+            ):
                 logger.exception(
                     "Unable to load outage-data-ua groups for region %s",
                     region,
@@ -354,7 +272,7 @@ class OutageDataUa:
 
             groups = self.discover_groups(source_data)
             if groups:
-                networks[display_name]["outage-data-ua"] = {
+                networks[region_name]["outage-data-ua"] = {
                     group: url_for(
                         "outage_data_ua_calendar",
                         region=region,
@@ -365,15 +283,24 @@ class OutageDataUa:
         return dict(networks)
 
     async def dtek_networks(self) -> dict[str, dict[str, dict[str, str]]]:
-        networks = await self.networks()
-        dtek_networks = {}
-
+        dtek_networks: dict[str, dict[str, dict[str, str]]] = {}
         for region_name, provider_name, network, source_region in DTEK_REGIONS:
-            source_region_name = self.REGION_MAP.get(source_region)
-            providers = (
-                networks.get(source_region_name, {}) if source_region_name else {}
-            )
-            groups = next(iter(providers.values()), {})
+            try:
+                source_data = await self._get(source_region)
+                groups = self.discover_groups(source_data)
+            except (
+                TimeoutError,
+                OSError,
+                ValueError,
+                KeyError,
+                TypeError,
+                ClientError,
+            ):
+                logger.exception(
+                    "Unable to load outage-data-ua groups for region %s",
+                    source_region,
+                )
+                groups = []
             dtek_networks[region_name] = {
                 provider_name: {
                     group: url_for("dtek", network=network, group=group)

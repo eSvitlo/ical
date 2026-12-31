@@ -5,7 +5,7 @@ from contextlib import suppress
 
 from aiocache import Cache, cached
 from aiocache.serializers import PickleSerializer
-from aiohttp import ClientSession
+from aiohttp import ClientError, ClientSession
 from icalendar import Calendar, Event
 from quart import (
     Quart,
@@ -85,7 +85,7 @@ async def index() -> Response:
         data = await outage_data_ua.dtek_networks()
     except TimeoutError:
         return Response(status=504)
-    except OSError, KeyError, TypeError:
+    except OSError, KeyError, TypeError, ClientError:
         app.logger.exception("Unexpected error while serving index")
         return Response(status=204)
 
@@ -139,7 +139,7 @@ async def dtek(network: str, group: str) -> Response:
         slots = planned_outages[group] if planned_outages else []
     except TimeoutError:
         return Response(status=504)
-    except OSError, KeyError, ValueError:
+    except OSError, KeyError, ValueError, ClientError:
         app.logger.exception("Unexpected error while serving DTEK outage calendar")
         return Response(status=204)
 
@@ -154,7 +154,7 @@ async def outage_data_ua_calendar(region: str, group: str) -> Response:
         slots = planned_outages.get(group, [])
     except TimeoutError:
         return Response(status=504)
-    except OSError, KeyError, TypeError, ValueError:
+    except OSError, KeyError, TypeError, ValueError, ClientError:
         app.logger.exception("Unexpected error while serving outage-data-ua calendar")
         return Response(status=204)
 
