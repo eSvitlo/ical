@@ -316,7 +316,6 @@ def test_dtek_networks_discovers_real_upstream_groups(monkeypatch):
 
     async def check():
         async with app.test_request_context("/"):
-            network_data = await provider.networks()
             dtek_data = await provider.dtek_networks()
 
         expected_groups = ("1.1", "2.1", "10.1")
@@ -346,19 +345,8 @@ def test_dtek_networks_discovers_real_upstream_groups(monkeypatch):
                 "odesa",
             ),
         )
-        assert calls == [
-            "kyiv",
-            "kyiv-region",
-            "dnipro",
-            "odesa",
-            "kyiv",
-            "kyiv-region",
-            "dnipro",
-            "odesa",
-        ]
+        assert calls == ["kyiv", "kyiv-region", "dnipro", "odesa"]
         for region_name, provider_name, network, upstream_region in expected_mappings:
-            groups = network_data[region_name]["outage-data-ua"]
-            assert tuple(groups) == expected_groups
             assert dtek_data[region_name][provider_name] == {
                 group: f"/dtek/{network}/{group}.ics" for group in expected_groups
             }
@@ -436,13 +424,11 @@ def test_routes_handle_aiohttp_client_errors(monkeypatch):
         await main_module.index.cache.clear()
         await main_module.yasno.cache.clear()
         await main_module.dtek.cache.clear()
-        await main_module.outage_data_ua_calendar.cache.clear()
         client = main_module.app.test_client()
         for path in (
             "/",
             "/yasno/1/100/G1.1.ics",
             "/dtek/kem/1.1.ics",
-            "/outage-data-ua/kyiv/1.1.ics",
         ):
             response = await client.get(path)
             assert response.status_code == 204
@@ -587,11 +573,6 @@ def test_index_builds_only_existing_dtek_region_shapes(monkeypatch):
         return {}
 
     monkeypatch.setattr(outage_data_ua, "dtek_networks", fake_dtek_networks)
-    monkeypatch.setattr(
-        outage_data_ua,
-        "networks",
-        lambda: (_ for _ in ()).throw(AssertionError("index should use dtek_networks")),
-    )
     monkeypatch.setattr(main_module.yasno_blackout, "regions", fake_regions)
     monkeypatch.setattr(main_module, "get_gcals", fake_gcals)
 
@@ -614,7 +595,6 @@ def test_index_builds_only_existing_dtek_region_shapes(monkeypatch):
             assert provider in body
             assert f"/dtek/{network}/1.1.ics" in body
         assert "outage-data-ua</" not in body
-        assert "/outage-data-ua/" not in body
         assert "Львів" not in body
 
     asyncio.run(check())

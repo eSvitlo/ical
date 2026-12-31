@@ -267,37 +267,6 @@ class OutageDataUa:
             with suppress(Exception):
                 await self.planned_outages(region)
 
-    async def networks(self) -> dict[str, dict[str, dict[str, str]]]:
-        networks: dict[str, dict[str, dict[str, str]]] = defaultdict(dict)
-        for region_name, _, _, region in DTEK_REGIONS:
-            try:
-                source_data = await self._get(region)
-            except (
-                TimeoutError,
-                OSError,
-                ValueError,
-                KeyError,
-                TypeError,
-                ClientError,
-            ):
-                logger.exception(
-                    "Unable to load outage-data-ua groups for region %s",
-                    region,
-                )
-                continue
-
-            groups = self.discover_groups(source_data)
-            if groups:
-                networks[region_name]["outage-data-ua"] = {
-                    group: url_for(
-                        "outage_data_ua_calendar",
-                        region=region,
-                        group=group,
-                    )
-                    for group in groups
-                }
-        return dict(networks)
-
     async def dtek_networks(self) -> dict[str, dict[str, dict[str, str]]]:
         dtek_networks: dict[str, dict[str, dict[str, str]]] = {}
         for region_name, provider_name, network, source_region in DTEK_REGIONS:
