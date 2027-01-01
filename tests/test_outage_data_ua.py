@@ -19,7 +19,7 @@ def test_valid_source_and_dynamic_groups():
 
     assert slots["1.1"]
     assert slots["2.1"]
-    assert "10.1" not in slots
+    assert slots["10.1"] == []
     assert groups == ["1.1", "2.1", "10.1"]
 
 
@@ -49,6 +49,32 @@ def test_confirmed_states_and_uncertain_states():
     assert len(slots) == 2
     assert (slots[0].dt_end - slots[0].dt_start).total_seconds() == 5400
     assert (slots[1].dt_end - slots[1].dt_start).total_seconds() == 1800
+
+
+def test_yes_only_group_is_present_with_empty_slots():
+    provider = OutageDataUa()
+    slots = provider._parse_fact(
+        {
+            "fact": {
+                "data": {
+                    "1798668000": {
+                        "GPV1.1": {
+                            "1": "yes",
+                            "2": "yes",
+                        }
+                    }
+                }
+            }
+        }
+    )
+
+    assert slots == {"1.1": []}
+
+
+def test_empty_fact_data_is_missing_schedule_data():
+    provider = OutageDataUa()
+
+    assert provider._parse_fact({"fact": {"data": {}}}) == {}
 
 
 def test_gpv16_1_verified_schedule():
@@ -419,6 +445,82 @@ def test_dtek_endpoints_call_mapped_upstream_regions(monkeypatch):
 
     asyncio.run(check())
     assert calls == ["kyiv", "kyiv-region", "dnipro", "odesa"]
+
+
+@pytest.mark.parametrize(
+    ("planned_outages", "group", "status_code"),
+    [
+        ({}, "1.1", 204),
+        ({"1.1": []}, "1.1", 200),
+        ({"2.1": []}, "1.1", 204),
+    ],
+)
+def test_dtek_route_distinguishes_missing_and_empty_schedules(
+    monkeypatch,
+    planned_outages,
+    group,
+    status_code,
+):
+    import asyncio
+
+    import app.main as main_module
+
+    async def fake_planned_outages(region):
+        return planned_outages
+
+    monkeypatch.setattr(
+        main_module.outage_data_ua,
+        "planned_outages",
+        fake_planned_outages,
+    )
+
+    async def check():
+        await main_module.dtek.cache.clear()
+        try:
+            response = await main_module.app.test_client().get(f"/dtek/kem/{group}.ics")
+            assert response.status_code == status_code
+        finally:
+            await main_module.dtek.cache.clear()
+
+    asyncio.run(check())
+
+
+def test_dtek_ics_returns_empty_calendar_for_yes_only_schedule(monkeypatch):
+    import asyncio
+
+    import app.main as main_module
+
+    async def fake_get(region):
+        return {
+            "fact": {
+                "data": {
+                    "1798668000": {
+                        "GPV1.1": {
+                            "1": "yes",
+                        }
+                    }
+                }
+            }
+        }
+
+    monkeypatch.setattr(main_module.outage_data_ua, "_get", fake_get)
+
+    async def check():
+        await main_module.outage_data_ua.planned_outages.cache.clear()
+        await main_module.dtek.cache.clear()
+        try:
+            response = await main_module.app.test_client().get("/dtek/kem/1.1.ics")
+            body = await response.get_data(as_text=True)
+            assert response.status_code == 200
+            assert response.mimetype == "text/calendar"
+            assert "BEGIN:VCALENDAR" in body
+            assert "END:VCALENDAR" in body
+            assert "BEGIN:VEVENT" not in body
+        finally:
+            await main_module.outage_data_ua.planned_outages.cache.clear()
+            await main_module.dtek.cache.clear()
+
+    asyncio.run(check())
 
 
 def test_routes_handle_aiohttp_client_errors(monkeypatch):

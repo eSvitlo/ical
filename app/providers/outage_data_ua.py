@@ -204,6 +204,7 @@ class OutageDataUa:
                         f"on timestamp {timestamp_text}"
                     )
 
+                slots.setdefault(public_group, [])
                 for hour_text, state in schedule.items():
                     try:
                         hour = int(hour_text)

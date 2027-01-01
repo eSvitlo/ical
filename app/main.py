@@ -136,7 +136,9 @@ async def dtek(network: str, group: str) -> Response:
     try:
         region = outage_data_ua.region_for_dtek_network(network)
         planned_outages = await outage_data_ua.planned_outages(region)
-        slots = planned_outages[group] if planned_outages else []
+        if not planned_outages or group not in planned_outages:
+            return Response(status=204)
+        slots = planned_outages[group]
     except TimeoutError:
         return Response(status=504)
     except OSError, KeyError, TypeError, ValueError, ClientError:
