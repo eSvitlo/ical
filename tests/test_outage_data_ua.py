@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from app.providers import Slot
+from app.providers import Slot, format_outage_duration
 from app.providers.outage_data_ua import DTEK_REGIONS, OutageDataUa
 
 FIXTURE = Path(__file__).with_name("fixtures") / "kyiv.json"
@@ -126,6 +126,21 @@ def test_join_slots_sorts_before_merging():
     assert len(joined) == 1
     assert joined[0].dt_start == earlier.dt_start
     assert joined[0].dt_end == later.dt_end
+
+
+def test_format_outage_duration():
+    base = datetime(2026, 1, 1, tzinfo=UTC)
+
+    assert format_outage_duration(base, base + timedelta(hours=7)) == "7 год"
+    assert (
+        format_outage_duration(base, base + timedelta(hours=5, minutes=30)) == "5,5 год"
+    )
+    assert format_outage_duration(base, base + timedelta(hours=1)) == "1 год"
+    assert format_outage_duration(base, base + timedelta(minutes=30)) == "0,5 год"
+    assert (
+        Slot(dt_start=base, dt_end=base + timedelta(hours=7)).title
+        == "Заплановане відключення світла (7 год)"
+    )
 
 
 def test_timezone_timestamp():

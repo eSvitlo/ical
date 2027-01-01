@@ -5,7 +5,6 @@ from asyncio import (
     Future,
     Lock,
     Queue,
-    QueueShutDown,
     create_task,
     sleep,
 )
@@ -18,6 +17,14 @@ from typing import Any, Protocol
 from playwright.async_api import Browser as PlaywrightBrowser
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Page, Playwright, async_playwright
+
+try:
+    from asyncio import QueueShutDown
+except ImportError:
+
+    class QueueShutDown(Exception):
+        pass
+
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +54,21 @@ class Slot:
     dt_start: datetime
     dt_end: datetime
     title: str = EventTitle.SCHEDULED
+
+    def __post_init__(self) -> None:
+        if self.title == EventTitle.SCHEDULED:
+            self.title = (
+                f"{EventTitle.SCHEDULED} "
+                f"({format_outage_duration(self.dt_start, self.dt_end)})"
+            )
+
+
+def format_outage_duration(dt_start: datetime, dt_end: datetime) -> str:
+    total_minutes = int((dt_end - dt_start).total_seconds() // 60)
+    hours, minutes = divmod(total_minutes, 60)
+    total = hours + minutes / 60
+    value = f"{total:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+    return f"{value} год"
 
 
 class Slots(Protocol):

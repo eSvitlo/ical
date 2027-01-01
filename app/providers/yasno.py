@@ -7,7 +7,7 @@ from aiohttp import ClientSession
 from pydantic import BaseModel, TypeAdapter
 from quart import url_for
 
-from . import EventTitle, Group
+from . import EventTitle, Group, format_outage_duration
 
 
 class Dso(BaseModel):
@@ -74,7 +74,10 @@ class Slot(BaseModel):
     def title(self) -> str:
         match self.day_status:
             case DayStatus.SCHEDULE_APPLIES:
-                return EventTitle.SCHEDULED
+                return (
+                    f"{EventTitle.SCHEDULED} "
+                    f"({format_outage_duration(self.dt_start, self.dt_end)})"
+                )
             case DayStatus.EMERGENCY_SHUTDOWNS:
                 return EventTitle.EMERGENCY
             case DayStatus.WAITING_FOR_SCHEDULE:
