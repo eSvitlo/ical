@@ -244,7 +244,9 @@ class OutageDataUa:
                 title=EventTitle.EMERGENCY,
             )
             for group in groups:
-                slots[group] = [emergency_slot]
+                slots[group] = self._join_slots(
+                    [emergency_slot, *slots.get(group, [])]
+                )
         return dict(slots)
 
     @staticmethod
