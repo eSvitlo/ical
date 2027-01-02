@@ -10,9 +10,10 @@ from asyncio import (
 )
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, time, timedelta
 from enum import StrEnum
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo
 
 from playwright.async_api import Browser as PlaywrightBrowser
 from playwright.async_api import Error as PlaywrightError
@@ -239,3 +240,13 @@ class Browser:
     async def shutdown(self):
         self._task_queue.shutdown()
         await self._task_queue.join()
+
+
+def emergency_slot(tomorrow_schedule: bool) -> Slot:
+    zone = ZoneInfo("Europe/Kyiv")
+    today = datetime.combine(datetime.now(zone).date(), time(), tzinfo=zone)
+    return Slot(
+        dt_start=today,
+        dt_end=today + timedelta(days=2 if tomorrow_schedule else 1),
+        title=EventTitle.EMERGENCY,
+    )

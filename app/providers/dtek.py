@@ -1,6 +1,6 @@
 import asyncio
 from collections import defaultdict
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum, auto
 from zoneinfo import ZoneInfo
 
@@ -8,7 +8,7 @@ from aiocache import cached
 from playwright.async_api import Page
 from quart import url_for
 
-from . import Browser, BrowserJobBase, EventTitle, Group, Slot
+from . import Browser, BrowserJobBase, EventTitle, Group, Slot, emergency_slot
 
 GROUP_MAP = {
     "GPV1.1": Group.G1_1,
@@ -103,7 +103,11 @@ class DtekShutdownBase:
         for slot in slots[1:]:
             prev = joined[-1]
 
-            if slot.dt_start == prev.dt_end:
+            if (
+                slot.dt_start == prev.dt_end
+                and prev.title != EventTitle.EMERGENCY
+                and slot.title != EventTitle.EMERGENCY
+            ):
                 joined[-1] = Slot(dt_start=prev.dt_start, dt_end=slot.dt_end)
             else:
                 joined.append(slot)
@@ -114,31 +118,30 @@ class DtekShutdownBase:
         outages, emergency = await self._get()
 
         slots = defaultdict(list)
-        if emergency:
-            zone_info = ZoneInfo("Europe/Kyiv")
-            today = datetime.combine(
-                datetime.now(zone_info).date(), time(), tzinfo=zone_info
-            )
-            after_tomorrow = today + timedelta(days=2)
-            slot = Slot(
-                dt_start=today,
-                dt_end=after_tomorrow,
-                title=EventTitle.EMERGENCY,
-            )
-            for group in self.groups():
-                slots[group].append(slot)
-
         outages = outages or {}
+        zone = ZoneInfo("Europe/Kyiv")
+        tomorrow = datetime.now(zone).date() + timedelta(days=1)
+        tomorrow_groups = set()
+        for timestamp, groups in outages.items():
+            day = datetime.fromtimestamp(
+                int(timestamp), tz=UTC
+            ).astimezone(zone).date()
+            if day == tomorrow:
+                tomorrow_groups.update(groups)
+
+        if emergency:
+            for source_group, group in self.GROUP_MAP.items():
+                slots[group].append(
+                    emergency_slot(tomorrow_schedule=source_group in tomorrow_groups)
+                )
 
         for timestamp, groups in outages.items():
-            # A provider can omit groups that have no schedule for a day, but
-            # do not try to parse an unrecognised source schema.
             if not groups.keys() <= self.GROUP_MAP.keys():
                 continue
 
             dt = datetime.fromtimestamp(int(timestamp), tz=UTC)
-            for g, days in groups.items():
-                group = self.GROUP_MAP[g]
+            for source_group, days in groups.items():
+                group = self.GROUP_MAP[source_group]
                 slots[group] = self._join_slots(
                     slots.get(group, []) + self._parse_group(dt, days)
                 )

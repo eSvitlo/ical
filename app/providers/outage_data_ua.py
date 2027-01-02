@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from quart import url_for
 
-from . import EventTitle, Slot
+from . import Slot, emergency_slot
 
 logger = logging.getLogger(__name__)
 
@@ -233,20 +233,25 @@ class OutageDataUa:
         if self._active_emergency(result):
             groups = self.discover_groups(result)
             zone = ZoneInfo("Europe/Kyiv")
-            today = datetime.combine(
-                datetime.now(zone).date(),
-                time(),
-                tzinfo=zone,
-            )
-            emergency_slot = Slot(
-                dt_start=today,
-                dt_end=today + timedelta(days=2),
-                title=EventTitle.EMERGENCY,
-            )
+            tomorrow = datetime.now(zone).date() + timedelta(days=1)
+            tomorrow_groups: set[str] = set()
+            fact_data = result["fact"]["data"]
+            for timestamp_text, source_groups in fact_data.items():
+                day = datetime.fromtimestamp(
+                    int(timestamp_text), tz=UTC
+                ).astimezone(zone).date()
+                if day == tomorrow:
+                    tomorrow_groups.update(
+                        public
+                        for source in source_groups
+                        if (public := self._public_group(source)) is not None
+                    )
+
             for group in groups:
-                slots[group] = self._join_slots(
-                    [emergency_slot, *slots.get(group, [])]
-                )
+                slots[group] = [
+                    emergency_slot(tomorrow_schedule=group in tomorrow_groups),
+                    *slots.get(group, []),
+                ]
         return dict(slots)
 
     @staticmethod

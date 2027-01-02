@@ -2,12 +2,13 @@ import asyncio
 from collections import defaultdict
 from datetime import datetime, timedelta
 from enum import StrEnum
+from zoneinfo import ZoneInfo
 
 from aiohttp import ClientSession
 from pydantic import BaseModel, TypeAdapter
 from quart import url_for
 
-from . import EventTitle, Group, format_outage_duration
+from . import EventTitle, Group, emergency_slot, format_outage_duration
 
 
 class Dso(BaseModel):
@@ -168,7 +169,48 @@ class YasnoBlackout:
                             slots = [joined_slot, *day_slots[1:]]
                     groups[Group(group_id)].extend(slots)
 
-        return dict(groups)
+        return self._merge_emergency_days(dict(groups), result)
+
+    @staticmethod
+    def _merge_emergency_days(groups, result):
+        zone = ZoneInfo("Europe/Kyiv")
+        today = datetime.combine(
+            datetime.now(zone).date(), datetime.min.time(), tzinfo=zone
+        )
+        merged = {}
+        for group, slots in groups.items():
+            emergency_dates = {
+                slot.date_start.date()
+                for slot in slots
+                if slot.day_status == DayStatus.EMERGENCY_SHUTDOWNS
+            }
+            if today.date() not in emergency_dates:
+                merged[group] = slots
+                continue
+
+            day_data = result.get(str(group), {})
+            tomorrow_data = day_data.get(DayName.TOMORROW, {})
+            tomorrow_status = (
+                tomorrow_data.get("status")
+                if isinstance(tomorrow_data, dict)
+                else None
+            )
+            tomorrow_schedule = tomorrow_status in {
+                DayStatus.SCHEDULE_APPLIES,
+                DayStatus.NO_OUTAGES,
+            }
+            emergency = emergency_slot(tomorrow_schedule=tomorrow_schedule)
+            tomorrow = today + timedelta(days=1)
+            remaining = [
+                slot
+                for slot in slots
+                if not (
+                    slot.day_status == DayStatus.EMERGENCY_SHUTDOWNS
+                    and today.date() <= slot.date_start.date() <= tomorrow.date()
+                )
+            ]
+            merged[group] = [emergency, *remaining]
+        return dict(merged)
 
 
 if __name__ == "__main__":
