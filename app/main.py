@@ -49,7 +49,7 @@ BROWSER_MAX_INACTIVITY = os.getenv("BROWSER_MAX_INACTIVITY")
 BROWSER_MAX_REQUESTS = os.getenv("BROWSER_MAX_REQUESTS")
 
 yasno_blackout = YasnoBlackout()
-outage_data_ua = OutageDataUa(cache_kwargs)
+outage_data_ua = OutageDataUa()
 enable_playwright = os.getenv("ENABLE_PLAYWRIGHT", "false").strip().lower() in {
     "1",
     "true",

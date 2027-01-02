@@ -402,15 +402,43 @@ def test_refresh_dtek_regions_uses_all_four_regions(monkeypatch):
     provider = OutageDataUa()
     calls = []
 
-    async def fake_planned_outages(region):
+    async def fake_get(region):
         calls.append(region)
-        if region == "kyiv-region":
-            raise RuntimeError("region fetch failed")
-        return {}
+        return {"fact": {"data": {}}}
 
-    monkeypatch.setattr(provider, "planned_outages", fake_planned_outages)
+    monkeypatch.setattr(provider, "_get", fake_get)
     asyncio.run(provider.refresh_dtek_regions())
-    assert calls == ["kyiv", "kyiv-region", "dnipro", "odesa"]
+    asyncio.run(provider.refresh_dtek_regions())
+    assert calls == [
+        "kyiv",
+        "kyiv-region",
+        "dnipro",
+        "odesa",
+        "kyiv",
+        "kyiv-region",
+        "dnipro",
+        "odesa",
+    ]
+
+
+def test_planned_outages_fetches_upstream_data_on_every_call(monkeypatch):
+    import asyncio
+
+    provider = OutageDataUa()
+    calls = []
+
+    async def fake_get(region):
+        calls.append(region)
+        return {"fact": {"data": {}}}
+
+    monkeypatch.setattr(provider, "_get", fake_get)
+
+    async def check():
+        assert await provider.planned_outages("kyiv") == {}
+        assert await provider.planned_outages("kyiv") == {}
+
+    asyncio.run(check())
+    assert calls == ["kyiv", "kyiv"]
 
 
 def test_existing_dtek_and_new_provider_remain():
@@ -485,6 +513,66 @@ def test_dtek_route_distinguishes_missing_and_empty_schedules(
     asyncio.run(check())
 
 
+def test_dtek_route_does_not_cache_204_response(monkeypatch):
+    import asyncio
+
+    import app.main as main_module
+
+    calls = 0
+
+    async def fake_get(region):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {"fact": {}}
+        return {"fact": {"data": {"1798668000": {"GPV1.1": {"1": "yes"}}}}}
+
+    monkeypatch.setattr(main_module.outage_data_ua, "_get", fake_get)
+
+    async def check():
+        await main_module.dtek.cache.clear()
+        try:
+            client = main_module.app.test_client()
+            first = await client.get("/dtek/kem/1.1.ics")
+            second = await client.get("/dtek/kem/1.1.ics")
+            assert first.status_code == 204
+            assert second.status_code == 200
+        finally:
+            await main_module.dtek.cache.clear()
+
+    asyncio.run(check())
+    assert calls == 2
+
+
+def test_dtek_route_caches_200_response(monkeypatch):
+    import asyncio
+
+    import app.main as main_module
+
+    calls = 0
+
+    async def fake_get(region):
+        nonlocal calls
+        calls += 1
+        return {"fact": {"data": {"1798668000": {"GPV1.1": {"1": "yes"}}}}}
+
+    monkeypatch.setattr(main_module.outage_data_ua, "_get", fake_get)
+
+    async def check():
+        await main_module.dtek.cache.clear()
+        try:
+            client = main_module.app.test_client()
+            first = await client.get("/dtek/kem/1.1.ics")
+            second = await client.get("/dtek/kem/1.1.ics")
+            assert first.status_code == second.status_code == 200
+            assert await first.get_data() == await second.get_data()
+        finally:
+            await main_module.dtek.cache.clear()
+
+    asyncio.run(check())
+    assert calls == 1
+
+
 def test_dtek_ics_returns_empty_calendar_for_yes_only_schedule(monkeypatch):
     import asyncio
 
@@ -506,7 +594,6 @@ def test_dtek_ics_returns_empty_calendar_for_yes_only_schedule(monkeypatch):
     monkeypatch.setattr(main_module.outage_data_ua, "_get", fake_get)
 
     async def check():
-        await main_module.outage_data_ua.planned_outages.cache.clear()
         await main_module.dtek.cache.clear()
         try:
             response = await main_module.app.test_client().get("/dtek/kem/1.1.ics")
@@ -517,7 +604,6 @@ def test_dtek_ics_returns_empty_calendar_for_yes_only_schedule(monkeypatch):
             assert "END:VCALENDAR" in body
             assert "BEGIN:VEVENT" not in body
         finally:
-            await main_module.outage_data_ua.planned_outages.cache.clear()
             await main_module.dtek.cache.clear()
 
     asyncio.run(check())
@@ -564,13 +650,11 @@ def test_dtek_route_returns_204_for_invalid_fact(monkeypatch):
     monkeypatch.setattr(main_module.outage_data_ua, "_get", invalid_fact)
 
     async def check():
-        await main_module.outage_data_ua.planned_outages.cache.clear()
         await main_module.dtek.cache.clear()
         try:
             response = await main_module.app.test_client().get("/dtek/kem/1.1.ics")
             assert response.status_code == 204
         finally:
-            await main_module.outage_data_ua.planned_outages.cache.clear()
             await main_module.dtek.cache.clear()
 
     asyncio.run(check())
@@ -623,7 +707,6 @@ def test_dtek_ics_parses_fallback_schedule_and_lists_all_regions(monkeypatch):
     monkeypatch.setattr(provider, "_get", fake_get)
 
     async def check():
-        await provider.planned_outages.cache.clear()
         await main_module.dtek.cache.clear()
         try:
             async with app.test_request_context("/"):
@@ -641,7 +724,6 @@ def test_dtek_ics_parses_fallback_schedule_and_lists_all_regions(monkeypatch):
             assert "BEGIN:VEVENT" in body
             assert "SUMMARY:Заплановане відключення світла" in body
         finally:
-            await provider.planned_outages.cache.clear()
             await main_module.dtek.cache.clear()
 
     asyncio.run(check())

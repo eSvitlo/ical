@@ -6,7 +6,6 @@ from datetime import UTC, datetime, time, timedelta
 from typing import Any, ClassVar
 from zoneinfo import ZoneInfo
 
-from aiocache import cached
 from aiohttp import ClientError, ClientSession, ClientTimeout
 from quart import url_for
 
@@ -34,14 +33,6 @@ class OutageDataUa:
     )
 
     CONFIRMED_STATES: ClassVar[set[str]] = {"no", "first", "second"}
-
-    def __init__(self, cache_kwargs: dict | None = None):
-        if cache_kwargs:
-            self.planned_outages = cached(
-                ttl=300,
-                noself=True,
-                **cache_kwargs,
-            )(self.planned_outages)
 
     async def _get(self, region: str) -> dict[str, Any]:
         if region not in {config[3] for config in DTEK_REGIONS}:
